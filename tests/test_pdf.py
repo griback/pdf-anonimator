@@ -69,6 +69,37 @@ class PDFTests(unittest.TestCase):
         report, _ = redact(str(self.root / 'blank.pdf'), str(self.dst), [], {}, {})
         self.assertIn('review visually', report['warnings'][0])
 
+    def test_image_redaction_removes_pixels_and_preserves_source(self):
+        image = self.root / 'input.png'
+        output = self.root / 'output.png'
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 100, 80), False)
+        pix.clear_with(255)
+        pix.save(image)
+        before = image.read_bytes()
+        report, _ = redact(str(image), str(output), ['example'], {'CPF': True}, {0: [(10, 10, 40, 40)]})
+        result = fitz.Pixmap(str(output))
+        self.assertEqual((result.width, result.height), (100, 80))
+        self.assertEqual(result.pixel(20, 20), (0, 0, 0))
+        self.assertEqual(result.pixel(70, 60), (255, 255, 255))
+        self.assertEqual(before, image.read_bytes())
+        self.assertEqual(report['verification']['status'], 'NÃO APLICÁVEL')
+        self.assertEqual(report['manual_redactions'], 1)
+        self.assertTrue(any('OCR' in warning for warning in report['warnings']))
+
+    def test_image_requires_manual_area_and_png_output(self):
+        image = self.root / 'input.jpg'
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 100, 80), False)
+        pix.clear_with(255)
+        pix.save(image)
+        with self.assertRaises(ValueError):
+            redact(str(image), str(self.root / 'output.png'), ['secret'], {}, {})
+        with self.assertRaises(ValueError):
+            redact(str(image), str(self.root / 'output.jpg'), [], {}, {0: [(1, 1, 30, 30)]})
+        with self.assertRaises(ValueError):
+            redact(str(image), str(image), [], {}, {0: [(1, 1, 30, 30)]})
+        redact(str(image), str(self.root / 'output.png'), [], {}, {0: [(1, 1, 30, 30)]})
+        self.assertEqual(fitz.Pixmap(str(self.root / 'output.png')).pixel(15, 15), (0, 0, 0))
+
     def test_cpf_variants(self):
         self.assertEqual(set(variants('12345678900')), {'12345678900', '123.456.789-00'})
 

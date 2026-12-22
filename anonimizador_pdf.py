@@ -22,9 +22,24 @@ def variants(t):
         out |= {d, f'{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}'}
     return [x for x in out if x]
 
+IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.bmp'}
+
+def is_image(path):
+    return Path(path).suffix.lower() in IMAGE_EXTENSIONS
+
+def open_document(path):
+    doc = fitz.open(path)
+    if is_image(path):
+        try:
+            data = doc.convert_to_pdf()
+        finally:
+            doc.close()
+        return fitz.open('pdf', data)
+    return doc
+
 def inspect_pdf(path, terms, enabled):
     require()
-    doc = fitz.open(path)
+    doc = open_document(path)
     pages = []
     totals = {t: 0 for t in terms}
     pats = {k: 0 for k, v in enabled.items() if v}
@@ -51,8 +66,13 @@ def inspect_pdf(path, terms, enabled):
 def redact(src, dst, terms, enabled, manual):
     require()
     if Path(src).resolve() == Path(dst).resolve() or (Path(dst).exists() and os.path.samefile(src, dst)):
-        raise ValueError(tr('Não sobrescreva o PDF original.'))
-    doc = fitz.open(src)
+        raise ValueError(tr('Não sobrescreva o arquivo original.'))
+    image = is_image(src)
+    if image and (Path(dst).suffix.lower() != '.png' or not any(manual.values())):
+        raise ValueError(tr('Para imagens, marque ao menos uma área e salve em PNG.'))
+    pixmap = fitz.Pixmap(src) if image else None
+    dimensions = (pixmap.width, pixmap.height) if image else None
+    doc = open_document(src)
     rep = {'source': src, 'output': dst, 'terms': {t: 0 for t in terms}, 'patterns': {k: 0 for k, v in enabled.items() if v}, 'manual_redactions': 0, 'warnings': [], 'pages': []}
     for i, p in enumerate(doc):
         text = p.get_text('text') or ''
@@ -86,6 +106,9 @@ def redact(src, dst, terms, enabled, manual):
         if len(text.strip()) < 20 and (not man):
             rep['warnings'].append(tr('Página {v0}: pouco/nenhum texto pesquisável; revise visualmente.', v0=i + 1))
         rep['pages'].append({'page': i + 1, 'automatic_hits': auto, 'manual_areas': man})
+    if image and not rep['manual_redactions']:
+        doc.close()
+        raise ValueError(tr('Para imagens, marque ao menos uma área e salve em PNG.'))
     try:
         doc.set_metadata({})
     except:
@@ -94,9 +117,14 @@ def redact(src, dst, terms, enabled, manual):
         doc.del_xml_metadata()
     except:
         pass
-    doc.save(dst, garbage=4, clean=True, deflate=True)
+    if image:
+        page = doc[0]
+        pix = page.get_pixmap(matrix=fitz.Matrix(dimensions[0] / page.rect.width, dimensions[1] / page.rect.height), alpha=False)
+        pix.save(dst)
+    else:
+        doc.save(dst, garbage=4, clean=True, deflate=True)
     doc.close()
-    vd = fitz.open(dst)
+    vd = open_document(dst)
     alltext = '\n'.join((p.get_text('text') or '' for p in vd))
     vd.close()
     residual = []
@@ -108,6 +136,9 @@ def redact(src, dst, terms, enabled, manual):
         if enabled.get(n) and rx.search(alltext):
             residual.append(tr('Padrão {v0} ainda possui ocorrência extraível.', v0=n))
     rep['verification'] = {'status': 'OK' if not residual else 'ATENÇÃO', 'residual_warnings': residual}
+    if image:
+        rep['verification']['status'] = 'NÃO APLICÁVEL'
+        rep['warnings'].append(tr('Imagem sem OCR: termos e padrões não são detectados. Revise visualmente o resultado.'))
     rp = str(Path(dst).with_suffix('')) + '_relatorio.json'
     Path(rp).write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding='utf-8')
     return (rep, rp)
@@ -118,7 +149,7 @@ class App(tk.Tk):
         super().__init__()
         self.title(tr('Anonimizador Local de PDF') + ' ' + __version__)
         self.geometry('1220x820')
-        self.minsize(1000, 700)
+        self.minsize(500, 350)
         self.pdf = tk.StringVar()
         self.cpf = tk.BooleanVar()
         self.email = tk.BooleanVar()
@@ -154,31 +185,44 @@ class App(tk.Tk):
         self.render()
 
     def build(self):
-        languages = ttk.Frame(self, padding=(10, 5))
+        container = ttk.Frame(self)
+        container.pack(fill='both', expand=True)
+        viewport = tk.Canvas(container, highlightthickness=0)
+        vertical = ttk.Scrollbar(container, orient='vertical', command=viewport.yview)
+        viewport.configure(yscrollcommand=vertical.set)
+        viewport.grid(row=0, column=0, sticky='nsew')
+        vertical.grid(row=0, column=1, sticky='ns')
+        container.rowconfigure(0, weight=1)
+        container.columnconfigure(0, weight=1)
+        content = ttk.Frame(viewport)
+        window = viewport.create_window(0, 0, anchor='nw', window=content)
+
+        languages = ttk.Frame(content, padding=(10, 5))
         languages.pack(fill='x')
         ttk.Label(languages, text='Idioma / Language').pack(side='left')
         self.language = tk.StringVar(value='English' if get_language() == 'en' else 'Português')
         selector = ttk.Combobox(languages, textvariable=self.language, values=('Português', 'English'), state='readonly', width=12)
         selector.pack(side='left', padx=8)
         selector.bind('<<ComboboxSelected>>', self.switch_language)
-        top = ttk.Frame(self, padding=10)
+        top = ttk.Frame(content, padding=10)
         top.pack(fill='x')
         ttk.Label(top, text=tr('Anonimizador Local de PDF') + ' ' + __version__, font=('Segoe UI', 17, 'bold')).pack(anchor='w')
-        ttk.Label(top, text=tr('Redação permanente de texto e áreas visuais — processamento local.')).pack(anchor='w')
+        subtitle = ttk.Label(top, text=tr('Redação permanente de texto e áreas visuais — processamento local.'))
+        subtitle.pack(anchor='w', fill='x')
         row = ttk.Frame(top)
         row.pack(fill='x', pady=7)
-        ttk.Entry(row, textvariable=self.pdf).pack(side='left', fill='x', expand=True)
-        ttk.Button(row, text=tr('1. Selecionar PDF'), command=self.choose).pack(side='left', padx=4)
-        self.an_btn = ttk.Button(row, text=tr('2. Analisar PDF'), command=self.analyze)
+        ttk.Entry(row, textvariable=self.pdf).pack(fill='x', expand=True)
+        file_actions = ttk.Frame(row)
+        file_actions.pack(fill='x', pady=(4, 0))
+        ttk.Button(file_actions, text=tr('1. Selecionar arquivo'), command=self.choose).pack(side='left', padx=(0, 4))
+        self.an_btn = ttk.Button(file_actions, text=tr('2. Analisar arquivo'), command=self.analyze)
         self.an_btn.pack(side='left')
-        body = ttk.Panedwindow(self, orient='horizontal')
+        body = ttk.Frame(content)
         body.pack(fill='both', expand=True, padx=10)
         L = ttk.Frame(body, padding=5)
         R = ttk.Frame(body, padding=5)
-        body.add(L, weight=2)
-        body.add(R, weight=5)
         ttk.Label(L, text=tr('Termos específicos (um por linha)'), font=('Segoe UI', 10, 'bold')).pack(anchor='w')
-        self.terms = tk.Text(L, height=8)
+        self.terms = tk.Text(L, height=5, width=25)
         self.terms.pack(fill='x', pady=4)
         box = ttk.LabelFrame(L, text=tr('Detecção automática'), padding=7)
         box.pack(fill='x')
@@ -186,9 +230,9 @@ class App(tk.Tk):
         ttk.Checkbutton(box, text='E-mail', variable=self.email).pack(anchor='w')
         ttk.Checkbutton(box, text=tr('Telefone'), variable=self.phone).pack(anchor='w')
         ttk.Label(L, text=tr('Status / análise'), font=('Segoe UI', 10, 'bold')).pack(anchor='w', pady=(8, 2))
-        self.log = tk.Text(L, height=18, state='disabled', wrap='word')
+        self.log = tk.Text(L, height=6, width=25, state='disabled', wrap='word')
         self.log.pack(fill='both', expand=True)
-        self.gen = ttk.Button(L, text=tr('4. GERAR PDF ANONIMIZADO'), command=self.process, state='disabled')
+        self.gen = ttk.Button(L, text=tr('4. GERAR ARQUIVO ANONIMIZADO'), command=self.process, state='disabled')
         self.gen.pack(fill='x', pady=(8, 3), ipady=6)
         self.ver = ttk.Button(L, text=tr('5. Verificar último resultado'), command=self.verify_last, state='disabled')
         self.ver.pack(fill='x')
@@ -198,14 +242,19 @@ class App(tk.Tk):
         self.pl = ttk.Label(nav, text=tr('Página - / -'))
         self.pl.pack(side='left', padx=8)
         ttk.Button(nav, text='▶', command=lambda: self.page(1)).pack(side='left')
-        ttk.Button(nav, text='− Zoom', command=lambda: self.z(-0.2)).pack(side='left', padx=(20, 3))
-        ttk.Button(nav, text='+ Zoom', command=lambda: self.z(0.2)).pack(side='left')
-        ttk.Button(nav, text=tr('Desfazer área'), command=self.undo).pack(side='right')
-        ttk.Button(nav, text=tr('Limpar página'), command=self.clear).pack(side='right', padx=4)
-        ttk.Label(R, text=tr('3. Revisão visual: arraste o mouse sobre qualquer área que também deva ser eliminada.'), font=('Segoe UI', 10, 'bold')).pack(anchor='w', pady=5)
+        ttk.Button(nav, text='− Zoom', command=lambda: self.z(-1)).pack(side='left', padx=(20, 3))
+        ttk.Button(nav, text='+ Zoom', command=lambda: self.z(1)).pack(side='left')
+        self.zoom_label = ttk.Label(nav, text=f'{self.zoom:.0%}')
+        self.zoom_label.pack(side='left', padx=5)
+        actions = ttk.Frame(R)
+        actions.pack(fill='x', pady=(4, 0))
+        ttk.Button(actions, text=tr('Desfazer área'), command=self.undo).pack(side='left')
+        ttk.Button(actions, text=tr('Limpar página'), command=self.clear).pack(side='left', padx=4)
+        review_label = ttk.Label(R, text=tr('3. Revisão visual: arraste o mouse sobre qualquer área que também deva ser eliminada.'), font=('Segoe UI', 10, 'bold'))
+        review_label.pack(anchor='w', fill='x', pady=5)
         cf = ttk.Frame(R)
         cf.pack(fill='both', expand=True)
-        self.cv = tk.Canvas(cf, bg='#555', cursor='crosshair')
+        self.cv = tk.Canvas(cf, bg='#555', cursor='crosshair', width=300, height=220)
         vs = ttk.Scrollbar(cf, orient='vertical', command=self.cv.yview)
         hs = ttk.Scrollbar(cf, orient='horizontal', command=self.cv.xview)
         self.cv.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
@@ -217,6 +266,33 @@ class App(tk.Tk):
         self.cv.bind('<ButtonPress-1>', self.down)
         self.cv.bind('<B1-Motion>', self.move)
         self.cv.bind('<ButtonRelease-1>', self.up)
+        self.cv.bind('<Control-MouseWheel>', self.zoom_wheel)
+        self.cv.bind('<Control-Button-4>', self.zoom_wheel)
+        self.cv.bind('<Control-Button-5>', self.zoom_wheel)
+
+        layout = {'stacked': None}
+        def resize_content(event=None):
+            width = max(1, viewport.winfo_width())
+            stacked = width < 900
+            if layout['stacked'] != stacked:
+                layout['stacked'] = stacked
+                L.grid_forget()
+                R.grid_forget()
+                body.columnconfigure(0, weight=1 if stacked else 2, minsize=0)
+                body.columnconfigure(1, weight=0 if stacked else 5, minsize=0)
+                body.rowconfigure(0, weight=1, minsize=360 if stacked else 440)
+                body.rowconfigure(1, weight=1 if stacked else 0, minsize=360 if stacked else 0)
+                L.grid(row=0, column=0, sticky='nsew')
+                R.grid(row=1 if stacked else 0, column=0 if stacked else 1, sticky='nsew')
+            subtitle.configure(wraplength=max(100, width - 40))
+            review_label.configure(wraplength=max(100, (width if stacked else int(width * 0.67)) - 50))
+            viewport.itemconfigure(window, width=width)
+            height = max(viewport.winfo_height(), content.winfo_reqheight())
+            viewport.itemconfigure(window, height=height)
+            viewport.configure(scrollregion=(0, 0, width, height))
+
+        viewport.bind('<Configure>', resize_content)
+        content.bind('<Configure>', resize_content)
 
     def logit(self, s, clear=False):
         self.log.config(state='normal')
@@ -228,19 +304,20 @@ class App(tk.Tk):
         self.update_idletasks()
 
     def choose(self):
-        p = filedialog.askopenfilename(filetypes=[('PDF', '*.pdf')])
+        p = filedialog.askopenfilename(filetypes=[(tr('PDF e imagens'), '*.pdf *.png *.jpg *.jpeg *.bmp'), ('PDF', '*.pdf'), (tr('Imagens'), '*.png *.jpg *.jpeg *.bmp')])
         if not p:
             return
         try:
+            new_doc = open_document(p)
             if self.doc:
                 self.doc.close()
-            self.doc = fitz.open(p)
+            self.doc = new_doc
             self.pdf.set(p)
             self.pi = 0
             self.manual = {}
             self.render()
             self.gen.config(state='disabled')
-            self.logit(tr('PDF carregado. Clique em “2. Analisar PDF”.'), True)
+            self.logit(tr('Arquivo carregado. Clique em “2. Analisar arquivo”.'), True)
         except Exception as e:
             self.err(e)
 
@@ -250,11 +327,13 @@ class App(tk.Tk):
     def analyze(self):
         p = self.pdf.get().strip()
         if not p or not os.path.isfile(p):
-            messagebox.showwarning(APP_NAME, tr('Primeiro selecione um PDF válido.'))
+            messagebox.showwarning(APP_NAME, tr('Primeiro selecione um arquivo válido.'))
             return
         try:
-            self.logit(tr('Analisando PDF...'), True)
+            self.logit(tr('Analisando arquivo...'), True)
             terms, en = self.opts()
+            if is_image(p):
+                self.logit(tr('Imagem sem OCR: termos e padrões não são detectados. Revise visualmente o resultado.'))
             pages, tot, pats, meta = inspect_pdf(p, terms, en)
             self.logit(tr('Páginas: {v0}', v0=len(pages)))
             self.logit(tr('Páginas com pouco/nenhum texto: {v0}', v0=[x['page'] for x in pages if x['chars'] < 20] or tr('nenhuma')))
@@ -266,7 +345,7 @@ class App(tk.Tk):
             for k, v in pats.items():
                 self.logit(tr('{v0}: {v1} possível(is) ocorrência(s)', v0=k, v1=v))
             self.logit(tr('Metadados presentes: {v0}', v0=tr('sim') if any(meta.values()) else tr('não/aparentemente vazios')))
-            self.logit(tr('Análise concluída. Revise visualmente e use “4. GERAR PDF ANONIMIZADO”.'))
+            self.logit(tr('Análise concluída. Revise visualmente e gere o arquivo anonimizado.'))
             self.gen.config(state='normal')
         except Exception as e:
             self.err(e)
@@ -291,8 +370,16 @@ class App(tk.Tk):
             self.render()
 
     def z(self, d):
-        self.zoom = max(0.5, min(3, self.zoom + d))
+        self.zoom = max(0.1, min(8.0, self.zoom * (1.25 if d > 0 else 1 / 1.25)))
+        self.zoom_label.config(text=f'{self.zoom:.0%}')
         self.render()
+
+    def zoom_wheel(self, event):
+        if self.doc:
+            direction = 1 if event.num == 4 or event.delta > 0 else -1
+            if event.num in (4, 5) or event.delta:
+                self.z(direction)
+        return 'break'
 
     def down(self, e):
         if not self.doc:
@@ -335,17 +422,22 @@ class App(tk.Tk):
         if not terms and (not any(en.values())) and (not any(self.manual.values())):
             messagebox.showwarning(APP_NAME, tr('Não há nada selecionado para anonimizar.'))
             return
-        dst = filedialog.asksaveasfilename(defaultextension='.pdf', initialfile=Path(src).stem + '_ANONIMIZADO.pdf', initialdir=str(Path(src).parent), filetypes=[('PDF', '*.pdf')])
+        image = is_image(src)
+        if image and not any(self.manual.values()):
+            messagebox.showwarning(APP_NAME, tr('Para imagens, marque ao menos uma área e salve em PNG.'))
+            return
+        ext = '.png' if image else '.pdf'
+        dst = filedialog.asksaveasfilename(defaultextension=ext, initialfile=Path(src).stem + '_ANONIMIZADO' + ext, initialdir=str(Path(src).parent), filetypes=[('PNG', '*.png')] if image else [('PDF', '*.pdf')])
         if not dst:
             return
         if os.path.abspath(dst) == os.path.abspath(src):
-            messagebox.showerror(APP_NAME, tr('Não sobrescreva o PDF original.'))
+            messagebox.showerror(APP_NAME, tr('Não sobrescreva o arquivo original.'))
             return
         try:
             self.logit(tr('Processando redações...'))
             rep, rp = redact(src, dst, terms, en, self.manual)
             self.last = (dst, terms, en)
-            self.logit(tr('=== PDF GERADO ==='))
+            self.logit(tr('=== ARQUIVO GERADO ==='))
             for k, v in rep['terms'].items():
                 self.logit(tr('Termo “{v0}”: {v1} removida(s)', v0=k, v1=v))
             for k, v in rep['patterns'].items():
@@ -357,7 +449,7 @@ class App(tk.Tk):
             self.logit(tr('Saída: ') + dst)
             self.logit(tr('Relatório: ') + rp)
             self.ver.config(state='normal')
-            messagebox.showinfo(APP_NAME, tr('PDF anonimizado criado.\n\nFaça também uma revisão visual final.'))
+            messagebox.showinfo(APP_NAME, tr('Arquivo anonimizado criado.\n\nFaça também uma revisão visual final.'))
         except Exception as e:
             self.err(e)
 
@@ -366,6 +458,9 @@ class App(tk.Tk):
             return
         dst, terms, en = self.last
         try:
+            if is_image(dst):
+                self.logit(tr('Imagem sem OCR: termos e padrões não são detectados. Revise visualmente o resultado.'))
+                return
             pages, tot, pats, _ = inspect_pdf(dst, terms, en)
             self.logit(tr('=== NOVA VERIFICAÇÃO ==='))
             bad = False

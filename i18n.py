@@ -92,3 +92,21 @@ EN = {'Anonimizador Local de PDF': 'Local PDF Redactor',
  'Termo “{v0}”: {v1} ocorrência(s) encontrada(s)': 'Term “{v0}”: {v1} match(es) found',
  'Telefone': 'Phone (Brazil)',
  'ATENÇÃO': 'WARNING'}
+
+EN.update({
+    '1. Selecionar arquivo': '1. Select file',
+    '2. Analisar arquivo': '2. Analyze file',
+    '4. GERAR ARQUIVO ANONIMIZADO': '4. GENERATE REDACTED FILE',
+    'PDF e imagens': 'PDF and images',
+    'Imagens': 'Images',
+    'Arquivo carregado. Clique em “2. Analisar arquivo”.': 'File loaded. Click “2. Analyze file”.',
+    'Primeiro selecione um arquivo válido.': 'Select a valid file first.',
+    'Analisando arquivo...': 'Analyzing file...',
+    'Análise concluída. Revise visualmente e gere o arquivo anonimizado.': 'Analysis complete. Review visually and generate the redacted file.',
+    'Não sobrescreva o arquivo original.': 'Do not overwrite the original file.',
+    'Para imagens, marque ao menos uma área e salve em PNG.': 'For images, mark at least one area and save as PNG.',
+    'Imagem sem OCR: termos e padrões não são detectados. Revise visualmente o resultado.': 'Images have no OCR: terms and patterns are not detected. Review the result visually.',
+    'NÃO APLICÁVEL': 'NOT APPLICABLE',
+    '=== ARQUIVO GERADO ===': '=== FILE GENERATED ===',
+    'Arquivo anonimizado criado.\n\nFaça também uma revisão visual final.': 'Redacted file created.\n\nPerform a final visual review as well.',
+})
